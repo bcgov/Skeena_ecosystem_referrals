@@ -314,12 +314,29 @@ is_readable_layer_file <- function(layer_path, geometry_type = "polygon") {
 #'
 #' @param bcdc_id BCDC identifier from config (UUID or layer name).
 #' @param geometry_type Expected geometry type.
+#' @param aoi Allows spatial restriction to area of interest (otherwise would be loading data across the province). If not given, full layer will download
+#' @param buffer_m Distance of interest from aoi
 #' @return sf object or NULL.
-load_layer_from_bcdc <- function(bcdc_id, geometry_type = "polygon") {
+load_layer_from_bcdc <- function(bcdc_id, geometry_type = "polygon", aoi=NULL, buffer_m = 10000) {
   if (!requireNamespace("bcdata", quietly = TRUE)) {
     warning("Package 'bcdata' is not installed; cannot load BCDC layer: ", bcdc_id)
     return(NULL)
   }
+  
+  #Download only the buffered AOI bounding box
+  if(!is.null(aoi)){
+    query_area <- make_query_area(aoi,buffer_m)
+    return(tryCatch({
+      q <- bcdata::bcdc_query_geodata(trimws(as.character(bcdc_id)),crs=BC_ALBERS_EPSG)
+      box <- sf::st_bbox(query_area)
+      q <- dplyr::filter(q,BBOX(local(box)))
+      out <- bcdata::collect(q) |> sf::st_transform(BC_ALBERS_EPSG) |> sf::st_make_valid()
+      out[lengths(sf::st_intersects(out, query_area)) > 0, , drop = FALSE]}, 
+      error = function(e) {
+      warning("BCDC query failed for ", bcdc_id, ": ", conditionMessage(e))
+      NULL
+      }))
+    }
 
   ns <- asNamespace("bcdata")
   out <- NULL
@@ -337,7 +354,9 @@ load_layer_from_bcdc <- function(bcdc_id, geometry_type = "polygon") {
     out <- tryCatch(
       {
         q <- do.call(qfun, list(bcdc_id))
-        if (inherits(q, "sf")) q else NULL
+        
+        #Need to collect bcdc_promise
+        if (inherits(q, "sf")) q else bcdata::collect(q)
       },
       error = function(e) NULL
     )
@@ -361,6 +380,31 @@ load_layer_from_bcdc <- function(bcdc_id, geometry_type = "polygon") {
     out <- sf::st_make_valid(out)
   }
   out
+}
+
+#' Helper to construct query area
+#' @param buffer_m Distance of interest from aoi that spatial layer will be called
+#' @return A sf of the buffered aoi
+make_query_area <- function(aoi, buffer_m = 10000){
+  if(length(buffer_m) != 1L || !is.numeric(buffer_m) || !is.finite(buffer_m) || buffer_m <0) {
+    stop("buffer_m must be one finite non-negative number")
+  }
+  query_area <- sf::st_union(sf::st_make_valid(sf::st_transform(sf::st_geometry(aoi),BC_ALBERS_EPSG)))
+  if(length(query_area)==0 || all(sf::st_is_empty(query_area))) stop("AOI is empty")
+  if(buffer_m > 0)query_area <- sf::st_buffer(query_area,buffer_m)
+  query_area
+}
+
+#'Prevent subset downloaded for one geomark being cached and applied to another
+#' @param bcdc_id BCDC identifier from config (UUID or layer name)
+#' @param aoi Allows spatial restriction to area of interest
+#' @param buffer_m Distance of interest from aoi that spatial layer will be called
+
+bcdc_scoped_cache_path <- function(bcdc_id, aoi, buffer_m = 10000) {
+  query_area <- make_query_area(aoi, buffer_m)
+  key <- digest::digest(list(version = 1L, id = trimws(as.character(bcdc_id)),
+                             query_area = sf::st_as_binary(query_area)), algo = "sha256")
+  file.path("data", "bcdc_aoi_cache", paste0(key, ".gpkg"))
 }
 
 #' Load the layers configuration from an Excel workbook
@@ -478,7 +522,25 @@ load_layer <- function(layer_path,
                        layer_name = NA_character_,
                        layer_identifier = NA_character_,
                        search_dir = "data/input",
-                       cache_bcdc = TRUE) {
+                       cache_bcdc = TRUE,
+                       aoi = NULL, buffer_m = 10000) {
+  
+  if (!is.null(aoi) && !is.na(bcdc_id) && nzchar(trimws(bcdc_id))) {
+    #Ignore legacy unscoped caches for BCDC-backed layers.
+    scoped_path <- bcdc_scoped_cache_path(bcdc_id, aoi, buffer_m)
+    if (isTRUE(cache_bcdc) && is_readable_layer_file(scoped_path, geometry_type)) {
+      return(sf::st_read(scoped_path, quiet = TRUE))
+    }
+    lyr <- load_layer_from_bcdc(bcdc_id, geometry_type, aoi, buffer_m)
+    if (!is.null(lyr) && isTRUE(cache_bcdc)) {
+      dir.create(dirname(scoped_path), recursive = TRUE, showWarnings = FALSE)
+      #Report warning if save fails
+      tryCatch(sf::st_write(lyr, scoped_path, quiet = TRUE),
+               error = function(e) warning("Could not cache BCDC subset: ", conditionMessage(e)))
+    }
+    return(lyr)
+  }
+  
   if (!is.na(layer_path) && trimws(layer_path) != "" && file.exists(layer_path) &&
     !is_readable_layer_file(layer_path, geometry_type = geometry_type)) {
     warning("Layer cache file is unreadable; ignoring cached file: ", layer_path)
@@ -715,7 +777,8 @@ initialize_referral_layers <- function(config_path = "referral_layers.xlsx",
                                        overwrite_existing = FALSE,
                                        verbose = TRUE,
                                        url_fallback_for_bcdc = FALSE,
-                                       default_buffer_m = NA_real_) {
+                                       default_buffer_m = NA_real_,
+                                       aoi = NULL, buffer_m = 10000) {
   config <- load_layers_config(config_path = config_path, default_buffer_m = default_buffer_m)
 
   if (!dir.exists(search_dir)) {
@@ -730,6 +793,34 @@ initialize_referral_layers <- function(config_path = "referral_layers.xlsx",
   )
 
   for (i in seq_len(nrow(config))) {
+    scoped_id <- as.character(config$bcdc_id[[i]] %||% "")
+    if(!is.null(aoi) && nzchar(trimws(scoped_id))){
+      config$layer_path[[i]] <- NA_character_
+      scoped_path <- bcdc_scoped_cache_path(scoped_id, aoi, buffer_m)
+      cached <- is_readable_layer_file(scoped_path, config$geometry_type[[i]])
+      if (cached && !isTRUE(overwrite_existing)) {
+        config$layer_path[[i]] <- scoped_path
+        status$status[[i]] <- "found_local"
+        status$layer_path[[i]] <- scoped_path
+      } else if (isTRUE(download_missing) && isTRUE(download_from_bcdc)) {
+        lyr <- load_layer_from_bcdc(scoped_id, config$geometry_type[[i]], aoi, buffer_m)
+        if (!is.null(lyr)) {
+          dir.create(dirname(scoped_path), recursive = TRUE, showWarnings = FALSE)
+          ok <- tryCatch({
+            sf::st_write(lyr, scoped_path, delete_dsn = isTRUE(overwrite_existing), quiet = TRUE)
+            TRUE
+          }, error = function(e) {
+            warning("Could not cache BCDC subset: ", conditionMessage(e))
+            FALSE
+          })
+          if (ok) {
+            config$layer_path[[i]] <- scoped_path
+            status$status[[i]] <- "downloaded"
+            status$layer_path[[i]] <- scoped_path
+          }
+        }
+      }
+    }
     layer_name <- as.character(config$layer_name[[i]])
     layer_display_name <- as.character(config$name[[i]] %||% layer_name)
     layer_identifier <- as.character(config$layer_identifier[[i]] %||% "")
