@@ -40,7 +40,7 @@ setup_packages <- function() {
   required_packages <- c(
     "sf", "terra", "dplyr", "knitr", "ggplot2",
     "units", "tidyr", "jsonlite", "readxl", "DBI", "RSQLite",
-    "leaflet", "htmltools", "raster"
+    "leaflet", "htmltools", "raster","bcdata","digest"
   )
   missing <- required_packages[!required_packages %in% installed.packages()[, "Package"]]
   if (length(missing) > 0) {

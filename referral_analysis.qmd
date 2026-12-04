@@ -15,6 +15,7 @@ params:
   geomark_input: "https://apps.gov.bc.ca/pub/geomark/geomarks/gm-723966ECBECD4FE698C92C9D079F2474"
   config_path: "referral_layers.xlsx"
   interactive_maps: false
+  bcdc_buffer_m: 10000
 ---
 
 ```{r setup, include=FALSE}
@@ -145,7 +146,7 @@ if (isTRUE(params$interactive_maps)) {
 # Reference Layer Analysis
 
 ```{r load-config, results='asis'}
-init_layers <- initialize_referral_layers(config_path = params$config_path)
+init_layers <- initialize_referral_layers(config_path = params$config_path,aoi=aoi,buffer_m = params$bcdc_buffer_m)
 config <- init_layers$config
 cat(sprintf("**Configured layers:** %d\n\n", nrow(config)))
 ```
@@ -191,7 +192,9 @@ for (i in seq_len(nrow(config))) {
     layer_name = if ("name" %in% names(layer_info)) as.character(layer_info$name) else layer_name,
     layer_identifier = if ("layer_identifier" %in% names(layer_info)) as.character(layer_info$layer_identifier) else NA_character_,
     search_dir = "data/input",
-    cache_bcdc = TRUE
+    cache_bcdc = TRUE,
+    aoi = aoi,
+    buffer_m = params$bcdc_buffer_m
   )
   if (is.null(lyr)) {
     skipped_layers[[length(skipped_layers) + 1]] <- list(
