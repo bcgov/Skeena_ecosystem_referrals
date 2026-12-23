@@ -8,7 +8,7 @@ format:
     toc-depth: 3
     number-sections: true
     theme: cosmo
-    embed-resources: false
+    embed-resources: true
     code-fold: true
     code-summary: "Show code"
 params:
@@ -16,6 +16,7 @@ params:
   config_path: "referral_layers.xlsx"
   interactive_maps: false
   bcdc_buffer_m: 10000
+  debug_layers: false
 ---
 
 ```{r setup, include=FALSE}
@@ -105,7 +106,22 @@ if (params$geomark_input == "") {
 }
 
 aoi <- load_geomark(params$geomark_input)
+
+# Prefer polygons; use lines only if no polygons are present.
+polygon_aoi <- extract_aoi_type(aoi, "POLYGON")
+
+if (nrow(polygon_aoi) > 0L) {
+  aoi <- polygon_aoi
+} else {
+  aoi <- extract_aoi_type(aoi, "LINESTRING")
+
+  if (nrow(aoi) == 0L) {
+    stop("The AOI contains no non-empty polygons or lines.")
+  }
+}
+
 aoi_geom_type <- get_geometry_type(aoi)
+
 aoi_area_ha <- if (aoi_geom_type == "polygon") {
   as.numeric(sf::st_area(sf::st_union(aoi))) / 10000
 } else {
@@ -182,12 +198,30 @@ for (i in seq_len(nrow(config))) {
   if ("distance_outside_m" %in% names(layer_info)) {
     outside_distance <- suppressWarnings(as.numeric(layer_info$distance_outside_m))
   }
-
+  
+  #identify layer loading issues
+  if(isTRUE(params$debug_layers)){
+    cat("\n\nLoading:",layer_name,"\n")
+    print(layer_info[,intersect(
+      c("name","source_data_name","layer_path","layer_identifier","geometry_type","bcdc_id"),names(layer_info)
+    )])
+  }
+  
+  fill_field <- if("fill_field" %in% names(layer_info)){
+    trimws(as.character(layer_info$fill_field[[1]]))
+  }else{NA_character_}
+  
+  if(!is.na(fill_field) && !nzchar(fill_field)){fill_field <- NA_character_}
+  
+  load_fields <- fields
+  
+  if(layer_geom == "polygon" && !is.na(fill_field) && length(fields) >0L) {load_fields <- unique(c(fields,fill_field))}
+  
   lyr <- load_layer(
     layer_path,
     layer_type = if ("layer_type" %in% names(layer_info)) as.character(layer_info$layer_type) else "file",
     geometry_type = layer_geom,
-    fields_to_extract = fields,
+    fields_to_extract = load_fields,
     bcdc_id = if ("bcdc_id" %in% names(layer_info)) as.character(layer_info$bcdc_id) else NA_character_,
     layer_name = if ("name" %in% names(layer_info)) as.character(layer_info$name) else layer_name,
     layer_identifier = if ("layer_identifier" %in% names(layer_info)) as.character(layer_info$layer_identifier) else NA_character_,
@@ -309,7 +343,8 @@ for (i in seq_len(nrow(config))) {
     map_geom = plot_vector,
     raster_plot_data = plot_raster,
     nearby = nearby_res,
-    outside_distance = outside_distance
+    outside_distance = outside_distance,
+    fill_field = fill_field
   )
 
   rm(lyr, plot_vector, plot_raster)
@@ -338,7 +373,8 @@ if (length(layer_outputs) == 0) {
           layer_display = entry$layer_display,
           layer_geom = entry$layer_geom,
           plot_vector = entry$map_geom,
-          plot_raster = entry$raster_plot_data
+          plot_raster = entry$raster_plot_data,
+          fill_field = entry$fill_field
         )
         if (!is.null(lmap)) {
           cat("#### Analysis Map\n\n")
@@ -352,7 +388,8 @@ if (length(layer_outputs) == 0) {
           layer_display = entry$layer_display,
           layer_geom = entry$layer_geom,
           plot_vector = entry$map_geom,
-          plot_raster = entry$raster_plot_data
+          plot_raster = entry$raster_plot_data,
+          fill_field = entry$fill_field
         )
         if (!is.null(layer_plot)) {
           cat("#### Analysis Map\n\n")

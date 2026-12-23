@@ -280,7 +280,7 @@ build_aoi_leaflet <- function(aoi) {
 #'   prepare_raster_plot_data(). NULL = none.
 #' @return A leaflet htmlwidget, or NULL if nothing to show.
 build_layer_leaflet <- function(aoi, aoi_geom_type, layer_display, layer_geom,
-                                plot_vector = NULL, plot_raster = NULL) {
+                                plot_vector = NULL, plot_raster = NULL,fill_field = NA_character) {
   aoi_wgs84 <- sf::st_transform(aoi, 4326)
   aoi_bbox <- sf::st_bbox(aoi_wgs84)
 
@@ -336,15 +336,27 @@ build_layer_leaflet <- function(aoi, aoi_geom_type, layer_display, layer_geom,
       error = function(e) NULL
     )
   } else if (!is.null(plot_vector) && nrow(plot_vector) > 0) {
+    if (layer_geom == "polygon" && !is.na(fill_field) && nzchar(fill_field) && !fill_field %in% names(plot_vector)){
+      stop("Fill field '",fill_field,"' was not found in the features being mapped for '",layer_display,"' .")}
+    
     vec_wgs84 <- sf::st_transform(sf::st_make_valid(plot_vector), 4326)
     labels <- lapply(make_feature_labels(vec_wgs84), htmltools::HTML)
     hi_opts <- leaflet::highlightOptions(fillOpacity = 0.75, weight = 3, bringToFront = TRUE)
 
     if (layer_geom == "polygon") {
+      polygon_colours <- "#d95f02"
+      use_fill <- !is.na(fill_field) && nzchar(fill_field)
+      
+      if(use_fill) {fill_values <- as.character(vec_wgs84[[fill_field]])
+      fill_palette <- leaflet::colorFactor(palette = "viridis",domain=fill_values,na.color="#cccccc")
+      
+      polygon_colours <- fill_palette(fill_values)
+      }
+      
       lmap <- lmap |>
         leaflet::addPolygons(
           data = vec_wgs84,
-          fillColor = "#d95f02",
+          fillColor = polygon_colours,
           fillOpacity = 0.40,
           color = "#8c2d04",
           weight = 1.5,
@@ -352,6 +364,9 @@ build_layer_leaflet <- function(aoi, aoi_geom_type, layer_display, layer_geom,
           highlightOptions = hi_opts,
           group = layer_display
         )
+      
+      if (use_fill) {lmap <- lmap |>
+        leaflet::addLegend(pal = fill_palette,values=fill_values,title=fill_field,position = "bottomright",opacity=0.6)}
     } else if (layer_geom == "line") {
       lmap <- lmap |>
         leaflet::addPolylines(
@@ -395,7 +410,7 @@ build_layer_leaflet <- function(aoi, aoi_geom_type, layer_display, layer_geom,
 }
 
 build_layer_plot <- function(aoi, aoi_geom_type, layer_display, layer_geom,
-                             plot_vector = NULL, plot_raster = NULL) {
+                             plot_vector = NULL, plot_raster = NULL,fill_field = NA_character_) {
   if (!is.null(plot_raster)) {
     raster_df <- terra::as.data.frame(plot_raster$raster, xy = TRUE, na.rm = TRUE)
     if (nrow(raster_df) == 0) {
@@ -449,13 +464,22 @@ build_layer_plot <- function(aoi, aoi_geom_type, layer_display, layer_geom,
   if (is.null(plot_vector) || nrow(plot_vector) == 0) {
     return(NULL)
   }
+  
+  if (layer_geom == "polygon" && !is.na(fill_field) && nzchar(fill_field) && !fill_field %in% names(plot_vector)){
+    stop("Fill field '",fill_field,"' was not found in the features being mapped for '",layer_display,"' .")}
 
   plot_vector <- sf::st_make_valid(plot_vector)
   plot_obj <- ggplot2::ggplot()
   if (layer_geom == "polygon") {
+    if (!is.na(fill_field) && nzchar(fill_field)) {
+      plot_vector[[fill_field]] <- factor(plot_vector[[fill_field]])
+      
+      plot_obj <- plot_obj + ggplot2::geom_sf(data = plot_vector, ggplot2::aes(fill = .data[[fill_field]]),alpha = 0.6, colour = "grey40") +
+        ggplot2::scale_fill_viridis_d(name=fill_field,na.value="grey80",drop = TRUE)
+    } else{
     plot_obj <- plot_obj +
       ggplot2::geom_sf(data = plot_vector, fill = "#d95f02", alpha = 0.45, colour = "#8c2d04")
-  } else if (layer_geom == "line") {
+  }} else if (layer_geom == "line") {
     plot_obj <- plot_obj +
       ggplot2::geom_sf(data = plot_vector, colour = "#d95f02", linewidth = 0.8, alpha = 0.9)
   } else if (layer_geom == "point") {
@@ -466,8 +490,8 @@ build_layer_plot <- function(aoi, aoi_geom_type, layer_display, layer_geom,
   plot_obj +
     ggplot2::geom_sf(
       data = aoi,
-      fill = if (aoi_geom_type == "polygon") "#2b8cbe" else NA,
-      alpha = if (aoi_geom_type == "polygon") 0.2 else 1,
+      fill = NA,
+      alpha = 1,
       colour = "navy",
       linewidth = 1
     ) +

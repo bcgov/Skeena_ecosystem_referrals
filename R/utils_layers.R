@@ -254,7 +254,12 @@ is_readable_layer_file <- function(layer_path, geometry_type = "polygon") {
   # Quick signature checks avoid noisy GDAL errors when an HTML page is saved
   # with a spatial extension (for example, catalogue landing pages as .gpkg).
   ext <- tolower(tools::file_ext(layer_path))
-  sig_raw <- tryCatch(readBin(layer_path, what = "raw", n = 32), error = function(e) raw(0))
+  sig_raw <- if(dir.exists(layer_path)){
+    raw(0)
+  }else{
+    tryCatch(readBin(layer_path,what="raw",n=32),error=function(e) raw(0))
+  }
+  
   sig_txt <- tryCatch(rawToChar(sig_raw, multiple = FALSE), error = function(e) "")
 
   if (ext == "gpkg") {
@@ -458,6 +463,7 @@ load_layers_config <- function(config_path = "referral_layers.xlsx",
       spatial_information_polygon = raw$spatial_information_polygon,
       spatial_information_linestring = raw$spatial_information_linestring,
       key_values = key_values,
+      fill_field = if("fill_field" %in% names(raw)) {trimws(as.character(raw$fill_field))} else{rep(NA_character_,nrow(raw))},
       distance_outside_m = distance_outside_m,
       additional_notes = additional_notes,
       stringsAsFactors = FALSE
@@ -603,8 +609,17 @@ load_layer <- function(layer_path,
         }
 
         if (is.null(lyr)) {
-          lyr <- sf::st_read(layer_path, quiet = TRUE)
-        }
+          is_gdb <- grepl("\\.gdb[/\\\\]*$",
+                          layer_path,ignore.case = TRUE)
+          if(is_gdb){
+            if(is.na(layer_identifier) || ! nzchar(trimws(layer_identifier))){
+              stop("A geodatabase requires a feature class name in 'Layer'.")
+            }
+            lyr <- sf::st_read(dsn=layer_path,layer=trimws(layer_identifier), quiet = TRUE)
+          } else{
+            lyr <- sf::st_read(layer_path, quiet = TRUE)
+            }
+          }
 
         if (!is.null(fields_to_extract) && length(fields_to_extract) > 0) {
           keep <- unique(c(fields_to_extract, attr(lyr, "sf_column")))
