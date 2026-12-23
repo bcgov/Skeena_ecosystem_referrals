@@ -327,3 +327,34 @@ resolve_local_layer_path <- function(layer_identifier, layer_name,
 
   NA_character_
 }
+
+#' Extract polygon or line geometries from an AOI
+#'
+#' @param x An sf object representing the AOI.
+#' @param type Character string specifying the geometry type to retain.
+#' @return An sf object containing matching non-empty geometries.
+#' @details Nonmatching geometries are discarded. 
+
+extract_aoi_type <- function(x, type) {
+  types <- as.character(sf::st_geometry_type(x))
+  
+  keep <- types %in% c(type, paste0("MULTI", type), "GEOMETRYCOLLECTION")
+  out <- x[keep, , drop = FALSE]
+  
+  if (nrow(out) == 0L) {
+    return(out)
+  }
+  
+  if (any(types[keep] == "GEOMETRYCOLLECTION")) {
+    out <- sf::st_collection_extract(out, type)
+  }
+  
+  # Empty geometries do not count as a match.
+  out <- out[!sf::st_is_empty(out), , drop = FALSE]
+  
+  if (nrow(out) > 0L) {
+    out <- sf::st_cast(out, paste0("MULTI", type))
+  }
+  
+  out
+}
